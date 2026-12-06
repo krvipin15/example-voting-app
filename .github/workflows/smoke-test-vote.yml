@@ -1,0 +1,67 @@
+---
+name: Smoke Test - Vote
+
+# Triggers
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+
+# Concurrency guard
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Job definitions
+jobs:
+  smoke-test:
+    name: Smoke Test - Vote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # 1. Checkout the repo history
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      # 2. Display tool versions and commit hash
+      - name: Tool versions
+        run: |
+          docker --version
+          curl --version | head -1
+          git rev-parse HEAD
+
+      # 3. Build the vote image
+      - name: Build vote image
+        run: docker build -t vote-smoke ./vote
+
+      # 4. Start the container
+      - name: Start container
+        run: docker run -d --name vote-smoke -p 8080:80 vote-smoke
+
+      # 5. Wait for HTTP 200 on /
+      - name: Wait for HTTP 200 on /
+        run: |
+          # Bounded: 30 tries x 2s = ~60s. Anything but 200 (incl. connection failure) keeps retrying, then fails.
+          for i in $(seq 30); do
+            code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://localhost:8080/ || true)
+            echo "attempt $i: HTTP $code"
+            [ "$code" = 200 ] && exit 0
+            sleep 2
+          done
+          echo "::error::vote did not return HTTP 200 within timeout"
+          exit 1
+
+      # 6. Display container logs on failure
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          docker ps -a
+          docker logs vote-smoke
+
+      # 7. Remove the container (always)
+      - name: Cleanup
+        if: always()
+        run: docker rm -f vote-smoke
